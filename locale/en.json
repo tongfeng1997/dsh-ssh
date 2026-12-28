@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH Client",
+    "description": "Save and connect to SSH hosts from the right sidebar, with an interactive terminal and SFTP file upload/download."
+  }
+}

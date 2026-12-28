@@ -1,0 +1,7 @@
+# dsh-ssh bundle patch.
+# One dual-role row: the Host half owns the SSH/SFTP session manager and HTTP/WS
+# routes; the Client half registers the right-sidebar tab and header button.
+- insert:
+    - id: dsh-ssh
+      name: "dsh-ssh"
+      config: {}

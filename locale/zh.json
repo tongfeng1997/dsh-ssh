@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "SSH 客户端",
+    "description": "在右侧栏保存并连接 SSH 主机，提供交互式终端和 SFTP 文件上传下载。"
+  }
+}
