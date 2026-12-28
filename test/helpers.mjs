@@ -45,7 +45,7 @@ export async function createSshServer(options = {}) {
   const username = options.username ?? 'tester'
   const password = options.password ?? 'secret'
   const hostKey = utils.generateKeyPairSync('ed25519')
-  const state = { connections: new Set(), shells: [], sftpOps: [] }
+  const state = { connections: new Set(), shells: [], sftpOps: [], execCommands: [] }
   const server = new Server({ hostKeys: [hostKey.private] }, (client) => {
     state.connections.add(client)
     client.on('error', () => { /* test client may drop */ })
@@ -65,6 +65,27 @@ export async function createSshServer(options = {}) {
             stream.write(Buffer.concat([Buffer.from('[echo] '), Buffer.from(chunk)]))
           })
           stream.on('error', () => {})
+        })
+        session.on('exec', (acceptExec, rejectExec, info) => {
+          const command = String(info?.command ?? '')
+          state.execCommands.push(command)
+          const stream = acceptExec()
+          stream.on('error', () => {})
+          const finish = (code, stdout, stderr) => {
+            if (stdout) stream.write(stdout)
+            if (stderr) stream.stderr.write(stderr)
+            stream.exit(code)
+            stream.end()
+          }
+          if (command.includes('__dsh_test_hang__')) {
+            // Stay open until the client times out and closes the channel.
+          } else if (command.includes('__dsh_test_fail__')) {
+            finish(3, 'partial-stdout\n', 'boom-error\n')
+          } else if (command.includes('__dsh_test_cwd__')) {
+            finish(0, `cwd-command: ${command}\n`, '')
+          } else {
+            finish(0, `exec-ok: ${command}\n`, '')
+          }
         })
         session.on('sftp', (acceptSftp) => {
           const sftp = acceptSftp()

@@ -1,7 +1,7 @@
 {
   "name": "dsh-ssh",
-  "version": "0.2.0",
-  "description": "SSH 会话与 SFTP 文件客户端：在 DSH 右侧栏保存并连接 SSH 主机，支持交互式终端与文件上传下载。",
+  "version": "0.3.0",
+  "description": "SSH 会话与 SFTP 文件客户端：在 DSH 右侧栏保存并连接 SSH 主机，支持交互式终端、文件管理，以及供 DSH 助手执行的远程命令与 SFTP 操作工具。",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -47,10 +47,10 @@
     "ssh2": "^2.0.0",
     "ws": "^8.22.2"
   },
-  "author": "skillpie",
+  "author": "tongfeng1997",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/skillpie/dsh-plugins.git",
-    "directory": "dsh-ssh"
-  }
+    "url": "git+https://github.com/tongfeng1997/dsh-ssh.git"
+  },
+  "homepage": "https://github.com/tongfeng1997/dsh-ssh#readme"
 }

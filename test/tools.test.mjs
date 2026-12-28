@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
-import { normalizeProfile } from '../lib/profiles.js'
+import { normalizeProfile, ProfileStore } from '../lib/profiles.js'
 import { SshSessionManager } from '../lib/session-manager.js'
 import { buildSshTools } from '../lib/index.js'
 import { createSshServer } from './helpers.mjs'
@@ -35,7 +38,11 @@ test('dsh-ssh agent tools list/read active right-panel sessions', async () => {
   const manager = new SshSessionManager({ logger: { warn() {} }, readyTimeoutMs: 3000 })
   try {
     const tools = buildSshTools(manager)
-    assert.deepEqual(tools.map((tool) => tool.name), ['ssh_list_sessions', 'ssh_read_terminal', 'ssh_list_files'])
+    assert.deepEqual(tools.map((tool) => tool.name), [
+      'ssh_list_sessions', 'ssh_read_terminal', 'ssh_list_files',
+      'ssh_exec', 'ssh_send_input', 'ssh_upload', 'ssh_download',
+      'ssh_mkdir', 'ssh_rename_path', 'ssh_delete_path', 'ssh_disconnect',
+    ])
     for (const tool of tools) assertSchemaTypes(tool.output.schema)
 
     const empty = await tools[0].execute({})
@@ -72,5 +79,156 @@ test('dsh-ssh agent tools list/read active right-panel sessions', async () => {
   } finally {
     await manager.dispose()
     await server.close()
+  }
+})
+
+test('dsh-ssh agent tools connect saved profiles and operate the remote host', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'dsh-ssh-tools-'))
+  const server = await createSshServer()
+  const manager = new SshSessionManager({ logger: { warn() {} }, readyTimeoutMs: 3000, keepaliveIntervalMs: 60_000 })
+  try {
+    const store = new ProfileStore({ file: path.join(dir, 'profiles.json') })
+    await store.add({
+      name: '恒瑞新增测试服务器',
+      host: '127.0.0.1',
+      port: server.port,
+      username: 'tester',
+      authMethod: 'password',
+      password: 'secret',
+    })
+    const tools = buildSshTools(manager, { store })
+    assert.deepEqual(tools.map((tool) => tool.name), [
+      'ssh_list_sessions', 'ssh_read_terminal', 'ssh_list_files',
+      'ssh_list_profiles', 'ssh_connect',
+      'ssh_exec', 'ssh_send_input', 'ssh_upload', 'ssh_download',
+      'ssh_mkdir', 'ssh_rename_path', 'ssh_delete_path', 'ssh_disconnect',
+    ])
+    for (const tool of tools) {
+      assertSchemaTypes(tool.output.schema)
+      assertSchemaTypes(tool.parameters, `${tool.name}.parameters`)
+    }
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+
+    const profiles = await byName.ssh_list_profiles.execute({})
+    assert.equal(profiles.profiles.length, 1)
+    assert.equal(profiles.profiles[0].name, '恒瑞新增测试服务器')
+    assert.equal(profiles.profiles[0].activeSessionId, null)
+    assert.match(profiles.summary, /恒瑞新增测试服务器/)
+    assert.equal(JSON.stringify(profiles).includes('secret'), false)
+    assert.equal('password' in profiles.profiles[0], false)
+    assert.equal(profiles.profiles[0].hasPassword, true)
+
+    const first = await byName.ssh_connect.execute({ profile: '恒瑞新增测试服务器' })
+    assert.equal(first.reused, false)
+    assert.equal(first.session.name, '恒瑞新增测试服务器')
+    assert.equal(first.session.username, 'tester')
+    assert.match(first.session.id, /^ssh-/)
+    assert.equal(JSON.stringify(first).includes('secret'), false)
+    const again = await byName.ssh_connect.execute({ profile: '恒瑞新增测试服务器' })
+    assert.equal(again.reused, true)
+    assert.equal(again.session.id, first.session.id)
+    assert.equal(manager.listSessions().length, 1)
+
+    const listed = await byName.ssh_list_profiles.execute({})
+    assert.equal(listed.profiles[0].activeSessionId, first.session.id)
+    const sessions = await byName.ssh_list_sessions.execute({})
+    assert.equal(sessions.sessions.length, 1)
+    assert.equal(sessions.sessions[0].id, first.session.id)
+
+    const ok = await byName.ssh_exec.execute({ sessionId: first.session.id, command: 'echo-hello' })
+    assert.equal(ok.exitCode, 0)
+    assert.match(ok.stdout, /exec-ok: echo-hello/)
+    assert.match(ok.summary, /退出码 0/)
+    const failed = await byName.ssh_exec.execute({ profile: '恒瑞新增测试服务器', command: '__dsh_test_fail__' })
+    assert.equal(failed.exitCode, 3)
+    assert.match(failed.stderr, /boom-error/)
+    assert.match(failed.summary, /退出码 3（失败）/)
+    assert.equal(manager.listSessions().length, 1)
+    const cwd = await byName.ssh_exec.execute({
+      sessionId: first.session.id,
+      command: '__dsh_test_cwd__',
+      cwd: '/rk-app/panacea',
+      maxChars: 300,
+    })
+    assert.equal(cwd.command, "cd -- '/rk-app/panacea' && __dsh_test_cwd__")
+    assert.match(cwd.stdout, /cwd-command: cd -- '\/rk-app\/panacea'/)
+
+    const input = await byName.ssh_send_input.execute({
+      sessionId: first.session.id,
+      input: 'echo tool-input',
+      waitMs: 200,
+    })
+    assert.match(input.text, /\[echo\] echo tool-input/)
+    assert.match(input.summary, /已向 SSH 会话/)
+
+    const localFile = path.join(dir, 'deploy.txt')
+    await writeFile(localFile, 'deploy-content')
+    const uploaded = await byName.ssh_upload.execute({
+      profile: '恒瑞新增测试服务器',
+      localPath: localFile,
+      remotePath: '/home/tester/tool-upload.txt',
+    })
+    assert.equal(uploaded.files, 1)
+    assert.equal(uploaded.bytes, 'deploy-content'.length)
+    assert.equal(uploaded.remotePath, '/home/tester/tool-upload.txt')
+    const afterUpload = await byName.ssh_list_files.execute({ sessionId: first.session.id, path: '/home/tester' })
+    assert.ok(afterUpload.entries.some((entry) => entry.name === 'tool-upload.txt'))
+
+    const localDownload = path.join(dir, 'downloaded.txt')
+    const downloaded = await byName.ssh_download.execute({
+      sessionId: first.session.id,
+      remotePath: '/home/tester/tool-upload.txt',
+      localPath: localDownload,
+    })
+    assert.equal(downloaded.files, 1)
+    assert.equal(await readFile(localDownload, 'utf8'), 'deploy-content')
+
+    const made = await byName.ssh_mkdir.execute({ sessionId: first.session.id, path: '/home/tester/tool/nested' })
+    assert.deepEqual(made.created, ['/home/tester/tool', '/home/tester/tool/nested'])
+    const renamed = await byName.ssh_rename_path.execute({
+      sessionId: first.session.id,
+      from: '/home/tester/tool-upload.txt',
+      to: '/home/tester/tool/moved.txt',
+    })
+    assert.equal(renamed.to, '/home/tester/tool/moved.txt')
+
+    await assert.rejects(
+      () => byName.ssh_delete_path.execute({ sessionId: first.session.id, path: '/home/tester/tool' }),
+      /非空目录|non-empty/,
+    )
+    const removed = await byName.ssh_delete_path.execute({
+      sessionId: first.session.id,
+      path: '/home/tester/tool',
+      recursive: true,
+    })
+    assert.equal(removed.removedFiles, 1)
+    assert.equal(removed.removedDirectories, 2)
+    const finalList = await byName.ssh_list_files.execute({ sessionId: first.session.id, path: '/home/tester' })
+    assert.equal(finalList.entries.some((entry) => entry.name === 'tool'), false)
+
+    const closed = await byName.ssh_disconnect.execute({ sessionId: first.session.id })
+    assert.equal(closed.disconnected, 1)
+    assert.equal(manager.listSessions().length, 0)
+
+    const readOnlyTools = buildSshTools(manager, { store, autoConnect: false })
+    assert.deepEqual(readOnlyTools.map((tool) => tool.name), [
+      'ssh_list_sessions', 'ssh_read_terminal', 'ssh_list_files', 'ssh_list_profiles',
+      'ssh_exec', 'ssh_send_input', 'ssh_upload', 'ssh_download',
+      'ssh_mkdir', 'ssh_rename_path', 'ssh_delete_path', 'ssh_disconnect',
+    ])
+    const noAutoExec = readOnlyTools.find((tool) => tool.name === 'ssh_exec')
+    await assert.rejects(
+      () => noAutoExec.execute({ profile: '恒瑞新增测试服务器', command: 'echo-hello' }),
+      /自动连接|auto-connect/,
+    )
+
+    const minimalTools = buildSshTools(manager, { store, exec: false, fileWrite: false, autoConnect: false })
+    assert.deepEqual(minimalTools.map((tool) => tool.name), [
+      'ssh_list_sessions', 'ssh_read_terminal', 'ssh_list_files', 'ssh_list_profiles', 'ssh_disconnect',
+    ])
+  } finally {
+    await manager.dispose()
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
   }
 })
